@@ -1,4 +1,5 @@
 """Module to capture frames from a open window"""
+import ctypes
 import numpy as np
 try:
     import win32gui
@@ -64,29 +65,40 @@ class WindowCapture:
 
     def read(self):
         """Send a screenshot of the window to cv2"""
+        # get the full window dimensions for PrintWindow
+        window_rect = win32gui.GetWindowRect(self.hwnd)
+        full_width = window_rect[2] - window_rect[0]
+        full_height = window_rect[3] - window_rect[1]
+
         # get the window image data
         window_dc = win32gui.GetWindowDC(self.hwnd)
         dc_object = win32ui.CreateDCFromHandle(window_dc)
         compatible_dc = dc_object.CreateCompatibleDC()
         data_bitmap = win32ui.CreateBitmap()
         try:
-            data_bitmap.CreateCompatibleBitmap(dc_object, self.width, self.height)
+            data_bitmap.CreateCompatibleBitmap(dc_object, full_width, full_height)
         except win32ui.error as failed_read:
             raise Exception("Failed to pull input from target window, " \
                             "make sure nothing else is accessing the window " \
                             "(stop preview before monitoring blinks).") \
                                 from failed_read
         compatible_dc.SelectObject(data_bitmap)
-        compatible_dc.BitBlt((0, 0),
-                             (self.width, self.height),
-                             dc_object,
-                             (self.cropped_x, self.cropped_y),
-                             win32con.SRCCOPY)
+
+        # Use PrintWindow instead of BitBlt for compatibility with
+        # hardware-accelerated windows on modern Windows
+        PW_RENDERFULLCONTENT = 0x00000002
+        ctypes.windll.user32.PrintWindow(
+            self.hwnd, compatible_dc.GetSafeHdc(), PW_RENDERFULLCONTENT
+        )
 
         # convert the raw data into a format opencv can read
         signed_ints_array = data_bitmap.GetBitmapBits(True)
-        img = np.fromstring(signed_ints_array, dtype='uint8')
-        img.shape = (self.height, self.width, 4)
+        img = np.frombuffer(signed_ints_array, dtype='uint8').copy()
+        img.shape = (full_height, full_width, 4)
+
+        # crop to the desired region
+        img = img[self.cropped_y:self.cropped_y+self.height,
+                  self.cropped_x:self.cropped_x+self.width]
 
         # free resources
         dc_object.DeleteDC()
